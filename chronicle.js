@@ -16,6 +16,8 @@ export function findCopyStart(chat, { messages = 0, replies = 10 }) {
     if (messages > 0) return Math.max(0, chat.length - messages);
     let start = chat.length;
     for (let i = chat.length - 1, left = replies; i >= 0 && left > 0; i--) {
+        // Summarized messages are already in Summaryception's memory: never reach back through them.
+        if (start < chat.length && chat[i].extra?.sc_ghosted) break;
         if (isTurn(chat[i])) { start = i; left--; }
     }
     // A reply without the message it answers reads as a jump cut.
@@ -32,6 +34,21 @@ export function parseRecap(raw) {
 
 export const wordCount = text => text.split(/\s+/).filter(Boolean).length;
 export const isTooLong = recap => wordCount(recap) > WORD_LIMIT * WORD_SLACK;
+
+/**
+ * Finds the book this chat continues. The saved name is trusted; a book linked to the chat (renamed, or from 1.0.0)
+ * only if it holds the previous chapter, so the user's own lorebook is never taken for a Chronicle.
+ */
+export async function findBook({ saved, linked, base, names, chapter, load }) {
+    if (chapter < 2) return undefined;
+    if (names.includes(saved)) return saved;
+    // 1.0.0 saved no name but always wrote to `base`.
+    for (const name of saved ? [linked] : [linked, base]) {
+        if (!names.includes(name)) continue;
+        if (Object.values((await load(name))?.entries ?? {}).some(e => chapterOf(e) === chapter - 1)) return name;
+    }
+    return undefined;
+}
 
 /**
  * Picks the Chronicle for this story and returns the entries it starts from.

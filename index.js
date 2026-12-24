@@ -1,6 +1,6 @@
 // ChapterBreak («Новая глава»): closes the current chapter and continues the story in a fresh chat.
 import { doNewChat } from '../../../../script.js';
-import { STATE_TITLE, WORD_LIMIT, addChapter, findCopyStart, isTooLong, isTurn, parseRecap, planBook, wordCount } from './chronicle.js';
+import { STATE_TITLE, WORD_LIMIT, addChapter, findBook, findCopyStart, isTooLong, isTurn, parseRecap, planBook, wordCount } from './chronicle.js';
 
 const MODULE = 'chapterbreak';
 const SC = 'summaryception';
@@ -29,6 +29,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Only the user's own changes are stored, so an improved default prompt reaches everyone who never edited it.
 const stored = () => (ctx().extensionSettings[MODULE] ??= {});
 const settings = () => ({ ...defaults, ...stored() });
+// The length and keywords rules belong to the default prompt; a prompt the user wrote is taken as is.
+const isDefaultPrompt = () => settings().recapPrompt === DEFAULT_PROMPT;
 function store(key, value) {
     if (value === defaults[key]) delete stored()[key]; else stored()[key] = value;
     ctx().saveSettingsDebounced();
@@ -131,7 +133,8 @@ async function generateRecap() {
     const text = String(raw ?? '').trim();
     if (!text) throw new Error('Модель вернула пустой ответ.');
     const first = parseRecap(text);
-    if (first.keywords.length && !isTooLong(first.recap)) return first;
+    const tooLong = isTooLong(first.recap);
+    if (!isDefaultPrompt() || (first.keywords.length && !tooLong)) return first;
 
     // One cheap repair without the chat history: shorten the recap and/or add the keywords line.
     step(1, 'active', 'модель вышла за рамки, прошу исправить…');
@@ -141,7 +144,7 @@ async function generateRecap() {
             prompt: `Rewrite this recap in at most ${WORD_LIMIT} words. On the very last line write: KEYWORDS: 5-10 comma-separated keywords specific to it (places, objects, events, minor characters), without the names of the main characters.\n\n${text}`,
         }));
         // A refusal or a cut-off answer must not replace a complete recap.
-        if (fixed.recap && !isTooLong(fixed.recap) && wordCount(fixed.recap) >= Math.min(wordCount(first.recap), WORD_LIMIT) * 0.4) {
+        if (tooLong && fixed.recap && !isTooLong(fixed.recap) && wordCount(fixed.recap) >= Math.min(wordCount(first.recap), WORD_LIMIT) * 0.4) {
             return { recap: fixed.recap, keywords: fixed.keywords.length ? fixed.keywords : first.keywords };
         }
         return { recap: first.recap, keywords: first.keywords.length ? first.keywords : fixed.keywords };
@@ -156,7 +159,8 @@ async function generateRecap() {
 async function writeChronicle(baseName, current, chapter, recap, keywords) {
     const c = ctx();
     const names = c.getWorldInfoNames();
-    const data = (current && names.includes(current) && await c.loadWorldInfo(current)) || { entries: {} };
+    const data = names.includes(current) ? await c.loadWorldInfo(current) : { entries: {} };
+    if (!data) throw new Error(`Не удалось прочитать лорбук «${current}», он не изменён.`);
     const { name, entries } = planBook({ base: baseName, names, current, currentEntries: data.entries, chapter });
     const book = name === current ? structuredClone(data) : {};
     book.entries = addChapter(entries, chapter, recap, keywords);
@@ -182,8 +186,6 @@ async function runChapterBreak() {
         const oldChatId = c.getCurrentChatId();
         const baseName = `${charName} — Хроника`.replace(/[\\/:*?"<>|]/g, '');
         const chapter = (chatMetadata[MODULE]?.chapter ?? 0) + 1;
-        // 1.0.0 chats have no saved book name, but it was always the chat's lorebook.
-        const currentBook = chapter > 1 ? chatMetadata[MODULE].book ?? chatMetadata.world_info : undefined;
 
         // 1. Summaryception
         const sc = scActive();
@@ -213,11 +215,13 @@ async function runChapterBreak() {
         }
         step(1, 'done', `слов: ${wordCount(recap)}`);
         if (!keywords.length) note(`Модель не дала ключевых слов: запись «Глава ${chapter}» сработает только по своему названию. Слова можно добавить в лорбуке.`);
-        if (isTooLong(recap)) note(`Пересказ длиннее нормы (${WORD_LIMIT} слов): его можно сократить в лорбуке.`);
+        if (isDefaultPrompt() && isTooLong(recap)) note(`Пересказ длиннее нормы (${WORD_LIMIT} слов): его можно сократить в лорбуке.`);
 
         // 3. Chronicle
         current = 2;
         step(2, 'active');
+        const currentBook = await findBook({ saved: chatMetadata[MODULE]?.book, linked: chatMetadata.world_info,
+            base: baseName, names: c.getWorldInfoNames(), chapter, load: name => c.loadWorldInfo(name) });
         const bookName = await writeChronicle(baseName, currentBook, chapter, recap, keywords);
         step(2, 'done', `«${bookName}»: Глава ${chapter} + ${STATE_TITLE}`);
         if (chatMetadata.world_info && chatMetadata.world_info !== bookName) {

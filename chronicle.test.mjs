@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STATE_TITLE, addChapter, findCopyStart, isTooLong, parseRecap, planBook } from './chronicle.js';
+import { STATE_TITLE, addChapter, findBook, findCopyStart, isTooLong, parseRecap, planBook } from './chronicle.js';
 
 const u = { is_user: true, mes: 'u' }, a = { is_user: false, mes: 'a' }, hidden = { is_user: false, is_system: true, mes: 'h' };
 const by = (entries, comment) => Object.values(entries).find(e => e.comment === comment);
@@ -13,6 +13,8 @@ test('copies the last N replies together with the message each run answers', () 
     assert.equal(findCopyStart([a, hidden, u, a], { replies: 1 }), 2);
     assert.equal(findCopyStart(chat, { messages: 3, replies: 10 }), 4);
     assert.equal(findCopyStart([u], { replies: 5 }), 0);
+    const ghost = { ...hidden, extra: { sc_ghosted: true } };
+    assert.equal(findCopyStart([a, ghost, ghost, u, a], { replies: 5 }), 3);
 });
 
 test('splits the keywords line off and flags overlong recaps', () => {
@@ -49,4 +51,14 @@ test('another story or a second branch never overwrites a book', () => {
     assert.equal(branch.name, `${base} 2`);
     assert.deepEqual(Object.values(branch.entries).map(e => e.comment), ['Глава 1']);
     assert.equal(Object.keys(book).length, 3);
+});
+
+test('finds the book a chat continues, never the user\'s own lorebook', async () => {
+    const books = { base: addChapter({}, 1, 'one', []), renamed: addChapter({}, 1, 'one', []), own: { 0: { comment: 'Town' } } };
+    const find = o => findBook({ base: 'base', names: Object.keys(books), chapter: 2, load: async n => ({ entries: books[n] }), ...o });
+    assert.equal(await find({ saved: 'base', linked: 'own' }), 'base');
+    assert.equal(await find({ saved: 'gone', linked: 'renamed' }), 'renamed');
+    assert.equal(await find({ saved: 'gone', linked: 'own' }), undefined);
+    assert.equal(await find({ linked: 'own' }), 'base');
+    assert.equal(await find({ linked: 'base', chapter: 1 }), undefined);
 });
