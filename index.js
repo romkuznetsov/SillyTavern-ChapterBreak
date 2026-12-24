@@ -1,9 +1,10 @@
 // ChapterBreak («Новая глава»): closes the current chapter and continues the story in a fresh chat.
 import { doNewChat } from '../../../../script.js';
+import { STATE_TITLE, WORD_LIMIT, addChapter, findCopyStart, isTooLong, isTurn, parseRecap, planBook, wordCount } from './chronicle.js';
 
 const MODULE = 'chapterbreak';
 const SC = 'summaryception';
-const STATE_TITLE = 'Текущее состояние';
+const DEFAULT_REPLIES = 10; // without Summaryception; with it, its own verbatim count is used
 const AN_KEYS = ['note_prompt', 'note_interval', 'note_depth', 'note_position', 'note_role'];
 
 const DEFAULT_PROMPT = `[Pause the roleplay. Do not continue the story. Write an archive recap of the story so far.]
@@ -13,10 +14,11 @@ Write it in the same language the story is written in. Use these sections:
 3. Relationships: how the characters feel about each other and about {{user}} now.
 4. Key events of this chapter, in order.
 5. Open threads: unresolved conflicts, promises, plans and mysteries.
-Be concrete and use names. Keep it compact: at most 700 words. No roleplay prose, no commentary.
+Be concrete and use names. Keep it compact: at most ${WORD_LIMIT} words. No roleplay prose, no commentary.
 On the very last line write: KEYWORDS: 5-10 comma-separated keywords specific to this chapter (places, objects, events, minor characters). Do not use the names of the main characters, they appear in every chapter.`;
 
-const defaults = { messagesToCopy: 6, recapPrompt: DEFAULT_PROMPT };
+// messagesToCopy 0 = automatic: as many replies as Summaryception keeps verbatim.
+const defaults = { messagesToCopy: 0, recapPrompt: DEFAULT_PROMPT };
 const STEPS = ['Сводка Summaryception', 'Пересказ главы', 'Хроника', 'Новый чат', 'Перенос сообщений'];
 
 let running = false;
@@ -76,8 +78,6 @@ function scActive() {
     return !!(s && s.enabled && $('#sc_force_summarize').length);
 }
 
-const isTurn = m => !m.is_user && !m.is_system && m.mes?.trim();
-
 // Clicks Summaryception's own "Force Summarize" and waits until it finishes.
 async function scForce(onTick) {
     const btn = $('#sc_force_summarize');
@@ -130,36 +130,39 @@ async function generateRecap() {
     const raw = await ctx().generateQuietPrompt({ quietPrompt: settings().recapPrompt });
     const text = String(raw ?? '').trim();
     if (!text) throw new Error('Модель вернула пустой ответ.');
-    const m = text.match(/^[\s*#_>-]*(?:KEYWORDS|Ключевые слова)[\s*_]*:[\s*_]*(.+)$/im);
-    const keywords = m ? m[1].split(/[,;]/).map(k => k.replace(/[*_]/g, '').trim().replace(/\.$/, '')).filter(Boolean) : [];
-    const recap = m ? text.replace(m[0], '').trim() : text;
-    return { recap, keywords };
+    const first = parseRecap(text);
+    if (first.keywords.length && !isTooLong(first.recap)) return first;
+
+    // One cheap repair without the chat history: shorten the recap and/or add the keywords line.
+    step(1, 'active', 'модель вышла за рамки, прошу исправить…');
+    try {
+        const fixed = parseRecap(await ctx().generateRaw({
+            systemPrompt: 'You edit story recaps. Keep the language, section order, names and facts. Output only the recap.',
+            prompt: `Rewrite this recap in at most ${WORD_LIMIT} words. On the very last line write: KEYWORDS: 5-10 comma-separated keywords specific to it (places, objects, events, minor characters), without the names of the main characters.\n\n${text}`,
+        }));
+        // A refusal or a cut-off answer must not replace a complete recap.
+        if (fixed.recap && !isTooLong(fixed.recap) && wordCount(fixed.recap) >= Math.min(wordCount(first.recap), WORD_LIMIT) * 0.4) {
+            return { recap: fixed.recap, keywords: fixed.keywords.length ? fixed.keywords : first.keywords };
+        }
+        return { recap: first.recap, keywords: first.keywords.length ? first.keywords : fixed.keywords };
+    } catch (e) {
+        console.warn('[ChapterBreak] recap repair failed, using the first version', e);
+        return first;
+    }
 }
 
 // ─── Step 3: Chronicle lorebook ──────────────────────────────────────
 
-async function writeChronicle(bookName, chapter, recap, keywords) {
+async function writeChronicle(baseName, current, chapter, recap, keywords) {
     const c = ctx();
-    if (!c.getWorldInfoNames().includes(bookName)) {
-        await c.saveWorldInfo(bookName, { entries: {} }, true);
-        await c.updateWorldInfoList();
-    }
-    const data = await c.loadWorldInfo(bookName) ?? { entries: {} };
-    data.entries ??= {};
-    const upsert = (comment, fields) => {
-        let entry = Object.values(data.entries).find(e => e.comment === comment);
-        if (!entry) {
-            const uid = Math.max(-1, ...Object.keys(data.entries).map(Number)) + 1;
-            entry = { uid, key: [], keysecondary: [], selective: true, selectiveLogic: 0, addMemo: true, disable: false,
-                position: 0, depth: 4, probability: 100, useProbability: true, excludeRecursion: false, preventRecursion: false,
-                displayIndex: uid };
-            data.entries[uid] = entry;
-        }
-        Object.assign(entry, { comment }, fields);
-    };
-    upsert(`Глава ${chapter}`, { content: `Глава ${chapter}\n${recap}`, key: [`Глава ${chapter}`, ...keywords], constant: false, order: 100 + chapter });
-    upsert(STATE_TITLE, { content: `[Состояние истории после главы ${chapter}]\n${recap}`, key: [], constant: true, order: 99 });
-    await c.saveWorldInfo(bookName, data, true);
+    const names = c.getWorldInfoNames();
+    const data = (current && names.includes(current) && await c.loadWorldInfo(current)) || { entries: {} };
+    const { name, entries } = planBook({ base: baseName, names, current, currentEntries: data.entries, chapter });
+    const book = name === current ? structuredClone(data) : {};
+    book.entries = addChapter(entries, chapter, recap, keywords);
+    await c.saveWorldInfo(name, book, true);
+    if (!names.includes(name)) await c.updateWorldInfoList();
+    return name;
 }
 
 // ─── Main flow ───────────────────────────────────────────────────────
@@ -177,13 +180,15 @@ async function runChapterBreak() {
         const { chat, chatMetadata, characterId } = c;
         const charName = c.characters[characterId].name;
         const oldChatId = c.getCurrentChatId();
-        const bookName = `${charName} — Хроника`.replace(/[\\/:*?"<>|]/g, '');
+        const baseName = `${charName} — Хроника`.replace(/[\\/:*?"<>|]/g, '');
         const chapter = (chatMetadata[MODULE]?.chapter ?? 0) + 1;
-        const n = Math.max(1, Number(settings().messagesToCopy) || 6);
-        let copyStart = Math.max(0, chat.length - n);
+        // 1.0.0 chats have no saved book name, but it was always the chat's lorebook.
+        const currentBook = chapter > 1 ? chatMetadata[MODULE].book ?? chatMetadata.world_info : undefined;
 
         // 1. Summaryception
         const sc = scActive();
+        const replies = (sc && Number(c.extensionSettings[SC].verbatimTurns)) || DEFAULT_REPLIES;
+        let copyStart = findCopyStart(chat, { messages: Number(settings().messagesToCopy), replies });
         if (sc) {
             step(0, 'active');
             step(0, 'done', await catchUpSummaryception(copyStart));
@@ -206,12 +211,14 @@ async function runChapterBreak() {
             note('Ничего не создано, старый чат не изменён. Можно повторить.', 'error');
             return finish({ retry: true });
         }
-        step(1, 'done', `${recap.length} знаков`);
+        step(1, 'done', `слов: ${wordCount(recap)}`);
+        if (!keywords.length) note(`Модель не дала ключевых слов: запись «Глава ${chapter}» сработает только по своему названию. Слова можно добавить в лорбуке.`);
+        if (isTooLong(recap)) note(`Пересказ длиннее нормы (${WORD_LIMIT} слов): его можно сократить в лорбуке.`);
 
         // 3. Chronicle
         current = 2;
         step(2, 'active');
-        await writeChronicle(bookName, chapter, recap, keywords);
+        const bookName = await writeChronicle(baseName, currentBook, chapter, recap, keywords);
         step(2, 'done', `«${bookName}»: Глава ${chapter} + ${STATE_TITLE}`);
         if (chatMetadata.world_info && chatMetadata.world_info !== bookName) {
             note(`У старого чата был свой лорбук «${chatMetadata.world_info}». В новом чате к чату привязана Хроника (у чата может быть только один лорбук).`);
@@ -223,7 +230,7 @@ async function runChapterBreak() {
             if (copy.extra?.sc_ghosted) { delete copy.extra.sc_ghosted; copy.is_system = false; }
             return copy;
         });
-        const carry = { world_info: bookName, [MODULE]: { chapter, previousChat: oldChatId } };
+        const carry = { world_info: bookName, [MODULE]: { chapter, previousChat: oldChatId, book: bookName } };
         for (const k of AN_KEYS) if (chatMetadata[k] !== undefined) carry[k] = structuredClone(chatMetadata[k]);
         if (chatMetadata.variables) carry.variables = structuredClone(chatMetadata.variables);
         if (chatMetadata[SC]?.layers) {
@@ -276,8 +283,8 @@ function addSettingsPanel() {
         <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header"><b>Новая глава</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
             <div class="inline-drawer-content">
-                <label for="cb_count">Сколько последних сообщений переносить</label>
-                <input id="cb_count" class="text_pole" type="number" min="1" max="50">
+                <label for="cb_count">Сколько последних сообщений переносить (0 = столько ответов, сколько Summaryception держит дословно)</label>
+                <input id="cb_count" class="text_pole" type="number" min="0" max="100">
                 <label for="cb_prompt">Запрос на пересказ главы</label>
                 <textarea id="cb_prompt" class="text_pole" rows="10"></textarea>
                 <div id="cb_reset" class="menu_button">Вернуть запрос по умолчанию</div>
