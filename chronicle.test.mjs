@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STATE_TITLE, addChapter, findBook, findCopyStart, isTooLong, parseRecap, planBook } from './chronicle.js';
+import { STATE_TITLE, addChapter, chatBytes, findBook, findCopyStart, isTooLong, parseRecap, planBook, weightLevel } from './chronicle.js';
 
 const u = { is_user: true, mes: 'u' }, a = { is_user: false, mes: 'a' }, hidden = { is_user: false, is_system: true, mes: 'h' };
 const by = (entries, comment) => Object.values(entries).find(e => e.comment === comment);
@@ -61,4 +61,18 @@ test('finds the book a chat continues, never the user\'s own lorebook', async ()
     assert.equal(await find({ saved: 'gone', linked: 'own' }), undefined);
     assert.equal(await find({ linked: 'own' }), 'base');
     assert.equal(await find({ linked: 'base', chapter: 1 }), undefined);
+});
+
+test('weighs the chat in bytes and sees changes in the last messages', () => {
+    const chat = Array.from({ length: 10 }, () => ({ mes: 'я' })), cache = new WeakMap();
+    assert.equal(chatBytes(chat, cache), 10 * ('{"mes":""}\n'.length + 2));
+    chat[9].mes = 'яя';
+    assert.equal(chatBytes(chat, cache), 10 * 13 + 2);
+    assert.equal(chatBytes([]), 0);
+});
+
+test('the button warms up at 70 % and is full at the limit', () => {
+    assert.deepEqual(weightLevel(3.4, 5), { percent: 68, level: 'calm' });
+    assert.deepEqual(weightLevel(3.5, 5), { percent: 70, level: 'warm' });
+    assert.deepEqual(weightLevel(11, 5), { percent: 100, level: 'full' });
 });

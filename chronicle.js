@@ -89,3 +89,19 @@ export function addChapter(entries, chapter, recap, keywords) {
             + 'If newer messages differ from it, the newer messages are right. Do not return the scene to this moment.]\n' + recap });
     return entries;
 }
+
+const encoder = new TextEncoder();
+
+/** Size of the saved chat in bytes. Old messages come from `cache`; the last few may still change, so they are measured again. */
+export function chatBytes(chat, cache = new WeakMap()) {
+    return chat.reduce((sum, m, i) => {
+        if (i >= chat.length - 5 || !cache.has(m)) cache.set(m, encoder.encode(JSON.stringify(m)).length + 1);
+        return sum + cache.get(m);
+    }, 0);
+}
+
+/** How full the panel button is and what it advises: warm from 70 % of the limit, full from 100 %. */
+export function weightLevel(size, limit) {
+    const percent = Math.min(100, Math.round(size / limit * 100));
+    return { percent, level: percent >= 100 ? 'full' : percent >= 70 ? 'warm' : 'calm' };
+}

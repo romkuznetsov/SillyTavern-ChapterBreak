@@ -50,3 +50,43 @@
 #cb_overlay .cb-msg-ok { background: rgba(76, 175, 80, 0.15); }
 
 #cb_overlay .cb-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+
+.cb-ask ul { list-style: none; margin: 0; padding: 0; text-align: left; }
+.cb-ask li { display: flex; align-items: baseline; gap: 8px; margin: 6px 0; }
+.cb-ask li i { width: 1.2em; text-align: center; opacity: 0.7; }
+
+/* Three buttons take the width SillyTavern gives to two, so the text box stays where it was. */
+#leftSendForm > #options_button,
+#leftSendForm > #extensionsMenuButton,
+#leftSendForm > #cb_button { width: calc(var(--bottomFormBlockSize) * 2 / 3); margin: 0; padding: 0; justify-content: center; }
+#leftSendForm > #options_button,
+#leftSendForm,
+#rightSendForm { font-size: calc(var(--bottomFormIconSize) * 0.6); }
+
+#leftSendForm > #cb_button { order: 5; }
+#leftSendForm > #cb_button[data-level="full"] { opacity: 1; }
+#cb_button .cb-chip {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 22px;
+    height: 22px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 55%, transparent);
+    border-radius: 5px;
+    font-size: 12px;
+}
+#cb_button .cb-chip i { position: relative; }
+#cb_button .cb-level {
+    position: absolute;
+    inset: auto 0 0;
+    height: 0;
+    background: color-mix(in srgb, var(--SmartThemeBodyColor) 35%, transparent);
+    transition: height 0.3s;
+}
+#cb_button:is([data-level="warm"], [data-level="full"]) .cb-chip { border-color: var(--SmartThemeQuoteColor); }
+#cb_button[data-level="warm"] .cb-level { background: color-mix(in srgb, var(--SmartThemeQuoteColor) 55%, transparent); }
+#cb_button[data-level="full"] .cb-level { background: var(--SmartThemeQuoteColor); }
+#cb_button[data-level="full"] .cb-chip i { color: #171717; }

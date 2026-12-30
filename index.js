@@ -1,6 +1,7 @@
 // ChapterBreak («Новая глава»): closes the current chapter and continues the story in a fresh chat.
 import { doNewChat } from '../../../../script.js';
-import { STATE_TITLE, WORD_LIMIT, addChapter, findBook, findCopyStart, isTooLong, isTurn, parseRecap, planBook, wordCount } from './chronicle.js';
+import { openWorldInfoEditor } from '../../../world-info.js';
+import { STATE_TITLE, WORD_LIMIT, addChapter, chatBytes, findBook, findCopyStart, isTooLong, isTurn, parseRecap, planBook, weightLevel, wordCount } from './chronicle.js';
 
 const MODULE = 'chapterbreak';
 const SC = 'summaryception';
@@ -18,7 +19,8 @@ Be concrete and use names. Keep it compact: at most ${WORD_LIMIT} words. No role
 On the very last line write: KEYWORDS: 5-10 comma-separated keywords specific to this chapter (places, objects, events, minor characters). Do not use the names of the main characters, they appear in every chapter.`;
 
 // messagesToCopy 0 = automatic: as many replies as Summaryception keeps verbatim.
-const defaults = { messagesToCopy: 0, recapPrompt: DEFAULT_PROMPT };
+// limitMb: the chat size at which the button is full. Every save sends the whole chat, so size is what causes lags.
+const defaults = { messagesToCopy: 0, recapPrompt: DEFAULT_PROMPT, limitMb: 5 };
 const STEPS = ['Сводка Summaryception', 'Пересказ главы', 'Хроника', 'Новый чат', 'Перенос сообщений'];
 
 let running = false;
@@ -48,6 +50,8 @@ function openModal() {
             <ol class="cb-steps">${rows}</ol>
             <div class="cb-messages"></div>
             <div class="cb-buttons">
+                <div class="menu_button cb-book" style="display:none">Открыть Хронику</div>
+                <div class="menu_button cb-old" style="display:none">Старый чат</div>
                 <div class="menu_button cb-retry" style="display:none">Повторить</div>
                 <div class="menu_button cb-close" style="display:none">Закрыть</div>
             </div>
@@ -68,7 +72,13 @@ function note(text, kind = 'warn') {
     $('#cb_overlay .cb-messages').append($(`<div class="cb-msg-${kind}"></div>`).text(text));
 }
 
-function finish({ retry = false } = {}) {
+function finish({ retry = false, book, oldChat } = {}) {
+    const after = (selector, action) => $(`#cb_overlay ${selector}`).show().on('click', () => {
+        $('#cb_overlay').remove();
+        setTimeout(action); // SillyTavern closes drawers on any click, so wait until this click is over
+    });
+    if (book) after('.cb-book', () => openWorldInfoEditor(book));
+    if (oldChat) after('.cb-old', () => ctx().openCharacterChat(oldChat));
     $('#cb_overlay .cb-close').show();
     $('#cb_overlay .cb-retry').toggle(retry);
 }
@@ -171,11 +181,39 @@ async function writeChronicle(baseName, current, chapter, recap, keywords) {
 
 // ─── Main flow ───────────────────────────────────────────────────────
 
-async function runChapterBreak() {
-    if (running) return;
+function canStart() {
+    if (running) return false;
     const c = ctx();
-    if (c.groupId) return toastr.warning('«Новая глава» работает только в чате с одним персонажем, не в групповом.');
-    if (c.characterId === undefined || !c.chat?.length) return toastr.warning('Откройте чат с персонажем.');
+    const problem = c.groupId ? '«Новая глава» работает только в чате с одним персонажем, не в групповом.'
+        : c.characterId === undefined || !c.chat?.length ? 'Откройте чат с персонажем.'
+            : document.body.dataset.generating ? 'Дождитесь конца ответа, потом начинайте новую главу.' : '';
+    if (problem) toastr.warning(problem);
+    return !problem;
+}
+
+function copyWindow() {
+    const { chat, extensionSettings } = ctx();
+    const replies = (scActive() && Number(extensionSettings[SC].verbatimTurns)) || DEFAULT_REPLIES;
+    return findCopyStart(chat, { messages: Number(settings().messagesToCopy), replies });
+}
+
+async function askChapterBreak() {
+    if (!canStart()) return;
+    const c = ctx();
+    const chatId = c.getCurrentChatId();
+    const row = (icon, text) => `<li><i class="fa-solid ${icon}"></i><span>${text}</span></li>`;
+    const html = `<div class="cb-ask"><h3>Закрыть главу ${(c.chatMetadata[MODULE]?.chapter ?? 0) + 1}?</h3><ul>
+        ${row('fa-weight-hanging', weightText(weighChat()))}
+        ${row('fa-book', 'Пересказ уйдёт в лорбук «Хроника»')}
+        ${row('fa-comments', `Перейдут последние ответы: ${c.chat.slice(copyWindow()).filter(isTurn).length}`)}
+        ${row('fa-box-archive', 'Старый чат останется в списке')}</ul></div>`;
+    const answer = await c.callGenericPopup(html, c.POPUP_TYPE.CONFIRM, '', { okButton: 'Новая глава', cancelButton: 'Позже' });
+    if (answer === c.POPUP_RESULT.AFFIRMATIVE && ctx().getCurrentChatId() === chatId) await runChapterBreak();
+}
+
+async function runChapterBreak() {
+    if (!canStart()) return;
+    const c = ctx();
 
     running = true;
     openModal();
@@ -189,8 +227,8 @@ async function runChapterBreak() {
 
         // 1. Summaryception
         const sc = scActive();
-        const replies = (sc && Number(c.extensionSettings[SC].verbatimTurns)) || DEFAULT_REPLIES;
-        let copyStart = findCopyStart(chat, { messages: Number(settings().messagesToCopy), replies });
+        const before = weighChat();
+        let copyStart = copyWindow();
         if (sc) {
             step(0, 'active');
             step(0, 'done', await catchUpSummaryception(copyStart));
@@ -267,8 +305,8 @@ async function runChapterBreak() {
             await sleep(1500);
             if (!ctx().extensionPrompts[SC]?.value) note('Summaryception пока не подхватил память: откройте старый чат и вернитесь в этот.');
         }
-        note(`Глава ${chapter} закрыта. Старый чат «${oldChatId}» остался без изменений.`, 'ok');
-        finish();
+        note(`Глава ${chapter} закрыта, пересказ записан в лорбук «${bookName}». Чат: ${mb(before)} → ${mb(weighChat())} МБ. Старый чат «${oldChatId}» цел.`, 'ok');
+        finish({ book: bookName, oldChat: oldChatId });
     } catch (e) {
         console.error('[ChapterBreak]', e);
         step(current, 'error', e?.message || String(e));
@@ -277,6 +315,41 @@ async function runChapterBreak() {
     } finally {
         running = false;
     }
+}
+
+// ─── Panel button ────────────────────────────────────────────────────
+
+const weights = new WeakMap();
+const weighChat = () => chatBytes(ctx().chat ?? [], weights) / 1e6;
+const mb = n => n.toFixed(1).replace('.', ',');
+const LEVEL_TEXT = { calm: 'пока рано', warm: 'можно закрыть главу в конце сцены', full: 'пора закрывать главу' };
+
+function weightText(size) {
+    const limit = settings().limitMb;
+    return `Чат ${mb(size)} из ${mb(limit)} МБ: ${LEVEL_TEXT[weightLevel(size, limit).level]}`;
+}
+
+function refreshButton() {
+    const size = weighChat();
+    const { percent, level } = weightLevel(size, settings().limitMb);
+    const title = `Новая глава\n${weightText(size)}`;
+    $('#cb_button').attr({ title, 'aria-label': title, 'data-level': level }).find('.cb-level').css('height', `${percent}%`);
+}
+
+let refreshTimer;
+function refreshSoon() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(refreshButton, 1000);
+}
+
+function addPanelButton() {
+    $('#leftSendForm').append('<div id="cb_button" class="interactable" role="button" tabindex="0"><span class="cb-chip"><span class="cb-level"></span><i class="fa-solid fa-book-bookmark"></i></span></div>');
+    $('#cb_button').on('click', askChapterBreak);
+    const { eventSource, eventTypes: e } = ctx();
+    for (const type of [e.CHAT_CHANGED, e.MESSAGE_SENT, e.MESSAGE_RECEIVED, e.MESSAGE_SWIPED, e.MESSAGE_EDITED, e.MESSAGE_DELETED, e.GENERATION_ENDED]) {
+        eventSource.on(type, refreshSoon);
+    }
+    refreshButton();
 }
 
 // ─── UI ──────────────────────────────────────────────────────────────
@@ -289,12 +362,15 @@ function addSettingsPanel() {
             <div class="inline-drawer-content">
                 <label for="cb_count">Сколько последних сообщений переносить (0 = столько ответов, сколько Summaryception держит дословно)</label>
                 <input id="cb_count" class="text_pole" type="number" min="0" max="100">
+                <label for="cb_limit">При каком размере чата кнопка залита полностью, МБ</label>
+                <input id="cb_limit" class="text_pole" type="number" min="1" max="50" step="0.5">
                 <label for="cb_prompt">Запрос на пересказ главы</label>
                 <textarea id="cb_prompt" class="text_pole" rows="10"></textarea>
                 <div id="cb_reset" class="menu_button">Вернуть запрос по умолчанию</div>
             </div>
         </div>`);
     $('#cb_count').val(s.messagesToCopy).on('input', function () { store('messagesToCopy', Number(this.value) || defaults.messagesToCopy); });
+    $('#cb_limit').val(s.limitMb).on('input', function () { store('limitMb', Number(this.value) > 0 ? Number(this.value) : defaults.limitMb); refreshButton(); });
     $('#cb_prompt').val(s.recapPrompt).on('input', function () { store('recapPrompt', this.value); });
     $('#cb_reset').on('click', () => { store('recapPrompt', DEFAULT_PROMPT); $('#cb_prompt').val(DEFAULT_PROMPT); });
 }
@@ -302,7 +378,8 @@ function addSettingsPanel() {
 jQuery(() => {
     addSettingsPanel();
     $('#extensionsMenu').append(`<div id="cb_wand" class="list-group-item flex-container flexGap5"><div class="fa-solid fa-book-bookmark extensionsMenuExtensionButton"></div><span>Новая глава</span></div>`);
-    $('#cb_wand').on('click', () => runChapterBreak());
+    $('#cb_wand').on('click', askChapterBreak);
+    addPanelButton();
 
     const { SlashCommandParser, SlashCommand } = ctx();
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
