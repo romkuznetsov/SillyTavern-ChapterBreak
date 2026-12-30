@@ -90,3 +90,6 @@
 #cb_button[data-level="warm"] .cb-level { background: color-mix(in srgb, var(--SmartThemeQuoteColor) 55%, transparent); }
 #cb_button[data-level="full"] .cb-level { background: var(--SmartThemeQuoteColor); }
 #cb_button[data-level="full"] .cb-chip i { color: #171717; }
+
+#cb_chat_book { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; }
+#cb_chat_book .menu_button { width: auto; max-width: 100%; margin: 0; white-space: normal; text-align: left; }

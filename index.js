@@ -1,6 +1,6 @@
 // ChapterBreak («Новая глава»): closes the current chapter and continues the story in a fresh chat.
 import { doNewChat } from '../../../../script.js';
-import { openWorldInfoEditor } from '../../../world-info.js';
+import { openWorldInfoEditor, world_names } from '../../../world-info.js';
 import { STATE_TITLE, WORD_LIMIT, addChapter, chatBytes, findBook, findCopyStart, isTooLong, isTurn, parseRecap, planBook, weightLevel, wordCount } from './chronicle.js';
 
 const MODULE = 'chapterbreak';
@@ -352,6 +352,24 @@ function addPanelButton() {
     refreshButton();
 }
 
+// ─── Chat lorebook in World Info ─────────────────────────────────────
+
+// SillyTavern lists only the lorebooks shared by all chats there, so the Chronicle looks missing.
+function refreshChatBook() {
+    const book = ctx().chatMetadata?.world_info;
+    const exists = !!book && world_names.includes(book);
+    $('#cb_chat_book').toggle(!!ctx().getCurrentChatId())
+        .find('button').prop('disabled', !exists).text(exists ? book : 'нет');
+}
+
+function addChatBookRow() {
+    $('#WIMultiSelector .range-block-range').append('<div id="cb_chat_book"><small>Лорбук этого чата:</small> <button type="button" class="menu_button" title="Открыть лорбук. Он действует только в этом чате"></button></div>');
+    $('#cb_chat_book button').on('click', () => openWorldInfoEditor(ctx().chatMetadata.world_info));
+    $('#WIDrawerIcon').parent().on('click', refreshChatBook); // the link may have changed since the chat was opened
+    ctx().eventSource.on(ctx().eventTypes.CHAT_CHANGED, refreshChatBook);
+    refreshChatBook();
+}
+
 // ─── UI ──────────────────────────────────────────────────────────────
 
 function addSettingsPanel() {
@@ -380,6 +398,7 @@ jQuery(() => {
     $('#extensionsMenu').append(`<div id="cb_wand" class="list-group-item flex-container flexGap5"><div class="fa-solid fa-book-bookmark extensionsMenuExtensionButton"></div><span>Новая глава</span></div>`);
     $('#cb_wand').on('click', askChapterBreak);
     addPanelButton();
+    addChatBookRow();
 
     const { SlashCommandParser, SlashCommand } = ctx();
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
