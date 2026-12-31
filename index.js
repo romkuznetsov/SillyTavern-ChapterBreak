@@ -191,6 +191,9 @@ function canStart() {
     return !problem;
 }
 
+// A number for sure: the value comes from the chat file, and the question window shows it as HTML.
+const nextChapter = () => (Number(ctx().chatMetadata[MODULE]?.chapter) || 0) + 1;
+
 function copyWindow() {
     const { chat, extensionSettings } = ctx();
     const replies = (scActive() && Number(extensionSettings[SC].verbatimTurns)) || DEFAULT_REPLIES;
@@ -202,7 +205,7 @@ async function askChapterBreak() {
     const c = ctx();
     const chatId = c.getCurrentChatId();
     const row = (icon, text) => `<li><i class="fa-solid ${icon}"></i><span>${text}</span></li>`;
-    const html = `<div class="cb-ask"><h3>Закрыть главу ${(c.chatMetadata[MODULE]?.chapter ?? 0) + 1}?</h3><ul>
+    const html = `<div class="cb-ask"><h3>Закрыть главу ${nextChapter()}?</h3><ul>
         ${row('fa-weight-hanging', weightText(weighChat()))}
         ${row('fa-book', 'Пересказ уйдёт в лорбук «Хроника»')}
         ${row('fa-comments', `Перейдут последние ответы: ${c.chat.slice(copyWindow()).filter(isTurn).length}`)}
@@ -223,7 +226,7 @@ async function runChapterBreak() {
         const charName = c.characters[characterId].name;
         const oldChatId = c.getCurrentChatId();
         const baseName = `${charName} — Хроника`.replace(/[\\/:*?"<>|]/g, '');
-        const chapter = (chatMetadata[MODULE]?.chapter ?? 0) + 1;
+        const chapter = nextChapter();
 
         // 1. Summaryception
         const sc = scActive();
